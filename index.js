@@ -5,29 +5,17 @@ const FALIX_API_KEY = process.env.FALIX_API_KEY;
 const FALIX_SERVER_ID = process.env.FALIX_SERVER_ID;
 const API_BASE = "https://falixnodes.net";
 
-const CHECK_INTERVAL_MS = 60_000; // Check every 60 seconds
-const START_COOLDOWN_MS = 120_000; // Wait 2 minutes after a start request
-
-let lastStartAttempt = 0;
-
-// 1. HTTP server + /health endpoint for Render & uptime pingers
-http.createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, uptime: process.uptime() }));
+http.createServer(async (req, res) => {
+  // Ignore browser automatic icon requests so it doesn't trigger twice
+  if (req.url === "/favicon.ico") {
+    res.writeHead(204);
+    res.end();
     return;
   }
 
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Falix Minecraft v2 watcher active\n");
-}).listen(PORT, () => {
-  console.log(`Health server listening on port ${PORT}`);
-});
-
-// 2. Poll Falix API v2 status & send start signal when offline
-async function checkAndStartServer() {
   if (!FALIX_API_KEY || !FALIX_SERVER_ID) {
-    console.error("Missing FALIX_API_KEY or FALIX_SERVER_ID environment variables.");
+    res.writeHead(500, { "Content-Type": "text/plain" });
+    res.end("Error: Missing FALIX_API_KEY or FALIX_SERVER_ID in Render settings.");
     return;
   }
 
@@ -38,57 +26,57 @@ async function checkAndStartServer() {
   };
 
   try {
+    // 1. Check current server status
     const statusRes = await fetch(`${API_BASE}/servers/${FALIX_SERVER_ID}/status`, {
       headers,
     });
     const statusJson = await statusRes.json();
 
     if (!statusRes.ok) {
-      console.error(`Status check failed (${statusRes.status}):`, statusJson.error || statusJson);
+      res.writeHead(statusRes.status, { "Content-Type": "text/plain" });
+      res.end(`Failed to check status: ${JSON.stringify(statusJson)}`);
       return;
     }
 
-    // Falix v2 wraps successful responses in a top-level `data` object
     const serverData = statusJson.data || {};
     const state = (serverData.status || serverData.state || "").toLowerCase();
-    console.log(`[${new Date().toISOString()}] Server state: ${state}`);
 
-    if (state === "offline" || state === "stopped") {
-      const now = Date.now();
-      if (now - lastStartAttempt < START_COOLDOWN_MS) {
-        console.log("Cooldown active, waiting for previous start request...");
-        return;
-      }
-
-      lastStartAttempt = now;
-      console.log("Server is offline. Sending start power signal...");
-
-      const powerRes = await fetch(`${API_BASE}/servers/${FALIX_SERVER_ID}/power`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ signal: "start" }),
-      });
-
-      // 202 Accepted means Falix queued the start signal
-      if (powerRes.status === 202 || powerRes.ok) {
-        console.log(`Start signal accepted (HTTP ${powerRes.status}).`);
-        return;
-      }
-
-      const powerJson = await powerRes.json().catch(() => ({}));
-      const err = powerJson.error || {};
-
-      // Free-plan servers may require browser verification before starting
-      if (err.code === "verification_required" && err.action_url) {
-        console.warn(`Verification required! Open this link to start: ${err.action_url}`);
-      } else {
-        console.error(`Start failed (${powerRes.status}):`, err.code || powerJson);
-      }
+    // 2. If already running or starting, just let you know
+    if (state === "online" || state === "running" || state === "starting") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`Server is already ${state}!`);
+      return;
     }
-  } catch (err) {
-    console.error("Watcher error:", err.message);
-  }
-}
 
-checkAndStartServer();
-setInterval(checkAndStartServer, CHECK_INTERVAL_MS);
+    // 3. Otherwise, send the start command
+    const powerRes = await fetch(`${API_BASE}/servers/${FALIX_SERVER_ID}/power`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ signal: "start" }),
+    });
+
+    if (powerRes.status === 202 || powerRes.ok) {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("Success! Start command sent to your Minecraft server.");
+      return;
+    }
+
+    const powerJson = await powerRes.json().catch(() => ({}));
+    const err = powerJson.error || {};
+
+    // If Falix free plan requires captcha/verification, redirect you straight to it
+    if (err.code === "verification_required" && err.action_url) {
+      res.writeHead(302, { Location: err.action_url });
+      res.end();
+      return;
+    }
+
+    res.writeHead(powerRes.status, { "Content-Type": "text/plain" });
+    res.end(`Start failed (${powerRes.status}): ${JSON.stringify(powerJson)}`);
+  } catch (err) {
+    res.writeHead(500, { "Content-Type": "text/plain" });
+    res.end(`Server error: ${err.message}`);
+  }
+}).listen(PORT, () => {
+  console.log(`Listening on port ${PORT}`);
+});
