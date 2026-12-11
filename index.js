@@ -6,7 +6,6 @@ const FALIX_SERVER_ID = process.env.FALIX_SERVER_ID;
 const API_BASE = "https://falixnodes.net";
 
 http.createServer(async (req, res) => {
-  // Ignore browser automatic icon requests so it doesn't trigger twice
   if (req.url === "/favicon.ico") {
     res.writeHead(204);
     res.end();
@@ -30,7 +29,15 @@ http.createServer(async (req, res) => {
     const statusRes = await fetch(`${API_BASE}/servers/${FALIX_SERVER_ID}/status`, {
       headers,
     });
-    const statusJson = await statusRes.json();
+    const statusText = await statusRes.text();
+    let statusJson;
+    try {
+      statusJson = JSON.parse(statusText);
+    } catch {
+      res.writeHead(502, { "Content-Type": "text/plain" });
+      res.end(`Unexpected non-JSON response (HTTP ${statusRes.status}): ${statusText.slice(0, 200)}`);
+      return;
+    }
 
     if (!statusRes.ok) {
       res.writeHead(statusRes.status, { "Content-Type": "text/plain" });
@@ -41,7 +48,7 @@ http.createServer(async (req, res) => {
     const serverData = statusJson.data || {};
     const state = (serverData.status || serverData.state || "").toLowerCase();
 
-    // 2. If already running or starting, just let you know
+    // 2. If already running or starting, let you know
     if (state === "online" || state === "running" || state === "starting") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end(`Server is already ${state}!`);
@@ -61,10 +68,13 @@ http.createServer(async (req, res) => {
       return;
     }
 
-    const powerJson = await powerRes.json().catch(() => ({}));
+    const powerText = await powerRes.text();
+    let powerJson = {};
+    try {
+      powerJson = JSON.parse(powerText);
+    } catch {}
     const err = powerJson.error || {};
 
-    // If Falix free plan requires captcha/verification, redirect you straight to it
     if (err.code === "verification_required" && err.action_url) {
       res.writeHead(302, { Location: err.action_url });
       res.end();
@@ -72,7 +82,7 @@ http.createServer(async (req, res) => {
     }
 
     res.writeHead(powerRes.status, { "Content-Type": "text/plain" });
-    res.end(`Start failed (${powerRes.status}): ${JSON.stringify(powerJson)}`);
+    res.end(`Start failed (${powerRes.status}): ${powerText.slice(0, 300)}`);
   } catch (err) {
     res.writeHead(500, { "Content-Type": "text/plain" });
     res.end(`Server error: ${err.message}`);
